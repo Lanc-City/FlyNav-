@@ -1,0 +1,125 @@
+name: Check core engine
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  core:
+    name: Check search code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Unit tests
+        run: ./gradlew --no-daemon :core:jvmTest
+      - name: Live camera photos check (OpenHighways, TfL, Windy)
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          python3 - <<'PY'
+          import json, re, urllib.request
+          ua = {"User-Agent": "RazorNav (https://github.com/Lanc-City/RazorNav-6.0)"}
+          def get(url, h={}):
+              r = urllib.request.urlopen(urllib.request.Request(url, headers={**ua, **h}), timeout=40)
+              return r.status, r.headers, r.read()
+          code, _, body = get("https://openhighways.uk/api/cameras")
+          cams = json.loads(body)
+          by = {}
+          for c in cams: by[c.get("source")] = by.get(c.get("source"), 0) + 1
+          print("OpenHighways", code, len(cams), by)
+          print("  sample", json.dumps(cams[0])[:400])
+          for src in by:
+              c = next(c for c in cams if c.get("source") == src and c.get("image_url"))
+              url = c["image_url"] if c["image_url"].startswith("http") else "https://openhighways.uk" + c["image_url"]
+              try:
+                  code, h, img = get(url)
+                  print("  photo", src, code, h.get("Content-Type"), len(img), "Last-Modified:", h.get("Last-Modified"), url)
+              except Exception as e:
+                  print("  photo", src, "FAILED", e, url)
+          code, _, body = get("https://api.tfl.gov.uk/Place/Type/JamCam")
+          print("TfL", code, len(json.loads(body)))
+          key = re.search(r'const val VALUE = "([^"]*)"', open("shared/src/commonMain/kotlin/com/example/razornav/LiveCamStore.kt").read()).group(1)
+          code, _, body = get("https://api.windy.com/webcams/api/v3/webcams?nearby=54.6,-3.13,60&limit=50&include=images,location,urls", {"x-windy-api-key": key})
+          w = json.loads(body)
+          print("Windy", code, w.get("total"), len(w.get("webcams", [])))
+          print("  sample", json.dumps(w["webcams"][0])[:700])
+          PY
+
+      - name: Live roundabout check
+        continue-on-error: true
+        timeout-minutes: 4
+        run: python3 .github/probe/roundabouts.py
+      - name: Live roundabout lanes check
+        continue-on-error: true
+        timeout-minutes: 2
+        run: python3 .github/probe/lanes.py
+      - name: Live camera direction check (UK)
+        continue-on-error: true
+        timeout-minutes: 6
+        run: python3 .github/probe/camdir.py
+      - name: Live camera side-of-road check (UK)
+        continue-on-error: true
+        timeout-minutes: 6
+        run: python3 .github/probe/camside.py
+      - name: Live heat map tiles check (Highway Radar server, UK)
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          pip3 install --quiet --break-system-packages pillow || pip3 install --quiet pillow || true
+          python3 .github/probe/heattiles.py
+      - name: Live UK turn-by-turn check
+        continue-on-error: true
+        timeout-minutes: 6
+        run: ./gradlew --no-daemon -q :core:probe --args="uk"
+      - name: Live turn-by-turn audit (Southampton)
+        continue-on-error: true
+        timeout-minutes: 6
+        run: ./gradlew --no-daemon -q :core:probe --args="audit"
+      - name: Live Google and Waze check
+        continue-on-error: true
+        timeout-minutes: 4
+        run: ./gradlew --no-daemon -q :core:probe --args="live"
+
+  junctions:
+    name: Junction check (${{ matrix.name }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "first 40 junctions", cmd: "turns", set: "1" }
+          - { name: "second 40 junctions", cmd: "turns", set: "2" }
+          - { name: "merges", cmd: "merges", set: "1" }
+          - { name: "slip roads", cmd: "ramps", set: "1" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Run the check
+        env:
+          TURNSET: ${{ matrix.set }}
+        run: ./gradlew --no-daemon -q :core:probe --args="${{ matrix.cmd }}"

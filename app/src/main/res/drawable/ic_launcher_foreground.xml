@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle drop shadow for depth against the obsidian-slate background -->
+    <path
+        android:fillColor="#66020617"
+        android:pathData="M54,28.5 L76.5,78.5 L54,66.2 L31.5,78.5 Z" />
+
+    <!-- Left facet: bright metallic silver-cyan gradient -->
+    <path android:pathData="M54,26 L32,76 L54,64 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="34"
+                android:startY="26"
+                android:endX="54"
+                android:endY="74">
+                <item android:offset="0.0" android:color="#FFF0F9FF" />
+                <item android:offset="0.45" android:color="#FF7DD3FC" />
+                <item android:offset="1.0" android:color="#FF0284C7" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Right facet: deeper metallic electric cyan-blue gradient -->
+    <path android:pathData="M54,26 L54,64 L76,76 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="26"
+                android:endX="76"
+                android:endY="76">
+                <item android:offset="0.0" android:color="#FF38BDF8" />
+                <item android:offset="0.5" android:color="#FF0EA5E9" />
+                <item android:offset="1.0" android:color="#FF0369A1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp specular bevel highlight along the leading left edge -->
+    <path
+        android:fillColor="#59FFFFFF"
+        android:pathData="M54,26 L32,76 L34.2,74.8 L54,29.8 Z" />
+</vector>

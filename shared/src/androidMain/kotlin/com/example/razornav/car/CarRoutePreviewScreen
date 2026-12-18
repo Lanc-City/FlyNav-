@@ -1,0 +1,169 @@
+package com.example.razornav.car
+
+import android.text.SpannableString
+import android.text.Spanned
+import androidx.car.app.CarContext
+import androidx.car.app.Screen
+import androidx.car.app.model.Action
+import androidx.car.app.model.ActionStrip
+import androidx.car.app.model.CarColor
+import androidx.car.app.model.ForegroundCarColorSpan
+import androidx.car.app.model.Template
+import androidx.car.app.navigation.model.NavigationTemplate
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import com.example.razornav.AppModel
+import com.example.razornav.Fmt
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+private fun formatPreviewDuration(seconds: Double): String {
+    val minutes = (seconds / 60.0).roundToInt().coerceAtLeast(1)
+    if (minutes < 60) return "$minutes min"
+    val hours = minutes / 60
+    val rem = minutes % 60
+    return if (rem == 0) "$hours hr" else "$hours hr $rem min"
+}
+
+private fun buildPreviewSpan(
+    destName: String?,
+    routeIndex: Int,
+    durationSeconds: Double,
+    distanceMeters: Double
+): SpannableString {
+    val title = destName?.takeIf { it.isNotBlank() } ?: "Destination"
+    val duration = formatPreviewDuration(durationSeconds)
+    val distance = Fmt.distance(distanceMeters)
+    val label = if (routeIndex == 0) "Fastest" else "Route ${routeIndex + 1}"
+    val full = "$title · $label · $duration · $distance"
+    val span = SpannableString(full)
+    val start = full.indexOf(duration)
+    if (start >= 0) {
+        span.setSpan(
+            ForegroundCarColorSpan.create(CarColor.BLUE),
+            start,
+            start + duration.length,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+    }
+    return span
+}
+
+/**
+ * Waze-style route preview and route selector screen on Android Auto using [NavigationTemplate].
+ * Displays route choices, travel times, and a primary Start action button in clean navigation blue.
+ */
+class CarRoutePreviewScreen(
+    context: CarContext,
+    private val model: AppModel
+) : Screen(context) {
+
+    private val scope = MainScope()
+
+    init {
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onCreate(owner: LifecycleOwner) {
+                scope.launch {
+                    snapshotFlow {
+                        val d = model.directions
+                        listOf(
+                            d?.destination?.id,
+                            d?.current?.size,
+                            d?.selected,
+                            d?.loading?.contains(d.mode),
+                            d?.errors?.get(d.mode)
+                        ).joinToString("|")
+                    }.collect { invalidate() }
+                }
+            }
+
+            override fun onDestroy(owner: LifecycleOwner) {
+                model.closeDirections()
+                scope.cancel()
+            }
+        })
+    }
+
+    override fun onGetTemplate(): Template {
+        val d = model.directions
+        val routes = d?.current.orEmpty()
+        val selectedIndex = if (routes.isNotEmpty()) {
+            (d?.selected ?: 0).coerceIn(0, routes.lastIndex)
+        } else {
+            0
+        }
+        val activeRoute = routes.getOrNull(selectedIndex)
+
+        val actionStripBuilder = ActionStrip.Builder()
+
+        if (routes.size > 1) {
+            routes.take(2).forEachIndexed { idx, _ ->
+                val isSelected = idx == selectedIndex
+                val name = if (idx == 0) "Fastest" else "Alt ${idx + 1}"
+                val title = if (isSelected) "✓ $name" else name
+                actionStripBuilder.addAction(
+                    Action.Builder()
+                        .setTitle(title)
+                        .setOnClickListener {
+                            model.selectRoute(idx)
+                            model.frameRoute()
+                            invalidate()
+                        }
+                        .build()
+                )
+            }
+        }
+
+        if (activeRoute != null) {
+            actionStripBuilder.addAction(
+                Action.Builder()
+                    .setTitle("Start")
+                    .setBackgroundColor(CarColor.BLUE)
+                    .setOnClickListener {
+                        model.startNavigation()
+                        screenManager.popToRoot()
+                    }
+                    .build()
+            )
+        } else {
+            actionStripBuilder.addAction(
+                Action.Builder()
+                    .setTitle("Back")
+                    .setOnClickListener {
+                        model.closeDirections()
+                        screenManager.pop()
+                    }
+                    .build()
+            )
+        }
+
+        val builder = NavigationTemplate.Builder()
+            .setActionStrip(actionStripBuilder.build())
+            .setMapActionStrip(
+                ActionStrip.Builder()
+                    .addAction(Action.PAN)
+                    .build()
+            )
+
+        if (activeRoute != null) {
+            val summary = buildPreviewSpan(
+                destName = d?.destination?.name,
+                routeIndex = selectedIndex,
+                durationSeconds = activeRoute.durationSeconds,
+                distanceMeters = activeRoute.distanceMeters
+            )
+            if (summary.isNotEmpty()) {
+                builder.setMapActionStrip(
+                    ActionStrip.Builder()
+                        .addAction(Action.PAN)
+                        .build()
+                )
+            }
+        }
+
+        return builder.build()
+    }
+}

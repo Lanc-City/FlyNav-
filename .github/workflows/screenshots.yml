@@ -1,0 +1,82 @@
+name: Screenshots (only when asked)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screenshots-${{ github.ref }}-${{ github.event.label.name || 'manual' }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Screenshots on an Android emulator
+    permissions:
+      contents: write
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'screenshots' || github.event.label.name == 'screenshots-android'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: platform-tools
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Build the APK
+        run: |
+          VERSION=$(sed -n 's/.*?: "\([0-9.]*\)"/\1/p' app/build.gradle.kts | head -1)
+          ./gradlew :app:assembleRelease --no-daemon -PappVersionName=$VERSION
+          cp app/build/outputs/apk/release/app-release.apk Kite.apk
+
+      - name: Let the emulator use the processor's virtualisation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Take screenshots
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7_pro
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            mkdir -p shots
+            adb install -r Kite.apk
+            adb shell settings put global hide_error_dialogs 1 || true
+            adb shell pm grant com.example.razornav android.permission.ACCESS_FINE_LOCATION
+            adb shell pm grant com.example.razornav android.permission.ACCESS_COARSE_LOCATION
+            adb shell pm grant com.example.razornav android.permission.POST_NOTIFICATIONS || true
+            adb emu geo fix -0.9731 51.4543
+            for step in icons welcome wazeintro browse search place directions nav camalert trafficalert allalerts roundabout uk layers settings saved pickhome wazemap transit stops addstop endtrip wazesettings diagnostics puckflat puckpitch rail cameras wazedemo wazetap longname longdir searchfocus locationoff transituk wazelink googlelink mine board streetview listscroll wazeroute livecams livecamcard livecamroute livecamroutecard resume charges faster nextlimit flat northup closer wider browse3d browse2d mapsettings routechoice routepick offlinesettings offlinepick smartsettings smartask smartbutton backupsettings drives; do adb shell am force-stop com.example.razornav; adb emu geo fix -0.9731 51.4543; adb shell am start -n com.example.razornav/com.example.razornav.MainActivity --es demo $step > /dev/null; t=15; case $step in nav|camalert|trafficalert|allalerts|roundabout|uk|endtrip|faster|nextlimit|flat|northup|closer|wider) t=100;; browse3d|browse2d) t=24;; mapsettings) t=18;; search|place|directions|transit) t=30;; stops|addstop|wazeroute|charges|routechoice|routepick) t=45;; welcome|wazeintro|layers|wazetap|searchfocus|smartbutton|locationoff|mine) t=24;; livecams|livecamcard|livecamroute|livecamroutecard) t=60;; cameras|wazemap|wazedemo|rail|longname|longdir|board|wazelink|googlelink|transituk|streetview|listscroll) t=30;; esac; i=0; while [ $i -lt $t ]; do adb emu geo fix -0.9731 51.4543 > /dev/null; sleep 3; i=$((i+3)); done; adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null 2>&1 || true; sleep 1; adb exec-out screencap -p > shots/$step.png; echo "=== $step" >> shots/steps-log.txt; adb logcat -d -s RazorNavTrace:* RazorNavApp:* AndroidRuntime:E >> shots/steps-log.txt || true; adb logcat -c || true; done
+            adb logcat -d -s AndroidRuntime:E RazorNavTrace:* RazorNavApp:* > shots/crash-log-screens.txt || true
+            for step in drive drivewrong; do adb logcat -c; adb shell am force-stop com.example.razornav; adb emu geo fix -0.9731 51.4543; adb shell am start -n com.example.razornav/com.example.razornav.MainActivity --es demo $step > /dev/null; i=0; n=10; while [ $i -lt 480 ]; do adb emu geo fix -0.9731 51.4543 > /dev/null; sleep 3; i=$((i+3)); if [ $((i % 30)) -eq 0 ]; then adb exec-out screencap -p > shots/$step-$n.png; n=$((n+1)); fi; done; adb logcat -d -s RazorNavVoice:* RazorNavTrace:* AndroidRuntime:E > shots/$step-log.txt || true; done
+            adb shell cmd uimode night yes
+            for step in browse place nav allalerts nextlimit faster northup cruise; do adb shell am force-stop com.example.razornav; adb shell am start -n com.example.razornav/com.example.razornav.MainActivity --es demo $step > /dev/null; t=60; case $step in nextlimit|northup) t=100;; esac; i=0; while [ $i -lt $t ]; do adb emu geo fix -0.9731 51.4543 > /dev/null; sleep 3; i=$((i+3)); done; adb exec-out screencap -p > shots/dark-$step.png; done
+            adb logcat -d -s AndroidRuntime:E RazorNavApp:* > shots/crash-log.txt || true
+            adb logcat -d -s Mbgl:* MapLibre:* > shots/map-log.txt || true
+            curl -s -o /dev/null -w 'glyphs from the runner: %{http_code} %{size_download} bytes' 'https://tiles.openfreemap.org/fonts/Noto%20Sans%20Bold/0-255.pbf' >> shots/map-log.txt || true
+
+      - name: Save screenshots to the android-screenshots branch
+        if: always()
+        run: |
+          cd shots || exit 0
+          git init -q -b android-screenshots
+          git config user.name "Kite build"
+          git config user.email "kite-build@users.noreply.github.com"
+          git add . && git commit -qm "Android screenshots for ${{ github.sha }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" android-screenshots

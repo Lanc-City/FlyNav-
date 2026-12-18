@@ -1,0 +1,126 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
+package com.example.razornav.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.example.razornav.*
+import com.example.razornav.core.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.time.Clock
+
+/**
+ * "Share diagnostics": checks that the services RazorNav leans on answer, and packs the results
+ * (plus, if you choose, a picture of the map) into a ZIP you can send with a bug report.
+ * Adapted from Ausbloke's RazorNav fork (github.com/NotDiscordOfficial/razornav-maps), GPL-3.0.
+ * Tests use a fixed spot in central London, never your position.
+ */
+@Composable
+fun DiagnosticsSettings(model: AppModel) {
+    val dark = LocalDark.current
+    val scope = rememberCoroutineScope()
+    var includeMap by remember { mutableStateOf(false) }
+    var running by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("Ready") }
+    var report by remember { mutableStateOf<String?>(null) }
+    // Each check with a tick or a cross once it's done (null while it runs).
+    var checks by remember { mutableStateOf<List<Pair<String, Boolean?>>>(emptyList()) }
+
+    SettingsGroup(footer = "Checks that Waze and OpenStreetMap answer, and puts that with your RazorNav version, phone model and settings into a small file " +
+        "to send with a bug report. Nothing is sent until you share it. The map picture can show where you are, so leave it off unless it helps.") {
+        ToggleRow("Include a picture of the map", null, 0L, includeMap) { includeMap = it }
+        HorizontalDivider()
+        Text(if (running) "Testing…" else "Run tests", fontSize = KType.body, color = if (running) secondaryText else Vela.accentText(dark),
+            modifier = Modifier.fillMaxWidth().tap {
+                if (running) return@tap
+                running = true; report = null; checks = emptyList(); status = "Testing… this can take a minute."
+                scope.launch {
+                    report = runDiagnostics(model, includeMap) { name, ok ->
+                        checks = checks.filter { it.first != name } + (name to ok)
+                    }
+                    val failed = checks.count { it.second == false }
+                    status = when {
+                        report == null -> "Couldn't make the file."
+                        failed == 0 -> "All checks passed. Ready to share."
+                        else -> "$failed of ${checks.size} checks failed. Share this with your bug report."
+                    }
+                    running = false
+                }
+            }.padding(horizontal = 14.dp, vertical = 14.dp))
+        for ((name, ok) in checks) {
+            HorizontalDivider()
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (ok) {
+                    null -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    true -> Icon(Icons.Filled.CheckCircle, "Passed", tint = Vela.open, modifier = Modifier.size(20.dp))
+                    false -> Icon(Icons.Filled.Cancel, "Failed", tint = Vela.closed, modifier = Modifier.size(20.dp))
+                }
+                Text(name, fontSize = KType.body, color = primaryText, modifier = Modifier.weight(1f))
+            }
+        }
+        HorizontalDivider()
+        Text(status, fontSize = KType.footnote, color = secondaryText, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp))
+        report?.let { file ->
+            HorizontalDivider()
+            Row(Modifier.fillMaxWidth().tap { Phone.shareFile(file, "application/zip", "Share diagnostics") }.padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Filled.Share, null, tint = Vela.accentText(dark), modifier = Modifier.size(20.dp))
+                Text("Share diagnostics", fontSize = KType.body, color = Vela.accentText(dark))
+            }
+        }
+    }    // Moved here from Road alerts: whether Waze is answering, for bug reports.
+    if (AppSettings.wazeOn) WazeConnectionGroup()
+}
+
+private suspend fun runDiagnostics(model: AppModel, includeMap: Boolean, progress: (String, Boolean?) -> Unit): String? {
+    val s = AppSettings
+    val map = if (includeMap) model.mapPicture() else null
+    val lines = mutableListOf(
+        "RazorNav diagnostics",
+        "Created (UTC): ${Clock.System.now()}",
+        "RazorNav: ${Phone.appVersion}",
+        "App ID: ${Phone.appId}",
+        "Phone: ${Phone.deviceName}",
+        "Location allowed: ${LocationService.authorized}, precise: ${!model.location.reducedAccuracy}",
+        "GPS accuracy now: ${model.location.last?.let { "${it.accuracy.toInt()} m" } ?: "no fix"}",
+        "Road alerts: ${s.wazeOn}, on map: ${s.wazeOnMap}, no Google: ${s.noGoogle}",
+        "Speed cameras: ${s.speedCameras}, plate cameras: ${s.plateCameras}, surveillance: ${s.surveillanceCameras}",
+        "Live cameras: ${s.liveCams} (road ${s.liveRoadCams}, webcams ${s.liveWebcams}, route ${s.liveCamsOnRoute}), list: ${LiveCamStore.status ?: "not loaded"}",
+        "Navigating: ${model.nav != null}",
+        "Map picture included: ${map != null} (it can show where you are).",
+        "No GPS position, searches, saved places or accounts are in this file.",
+        "",
+        "Service tests (fixed box in central London):",
+    )
+    suspend fun <T> timed(name: String, work: suspend () -> T?, describe: (T) -> String) {
+        progress(name, null)
+        val t0 = elapsedRealtime()
+        val result = runCatching { work() }.getOrNull()
+        val ms = elapsedRealtime() - t0
+        progress(name, result != null)
+        lines += "$name: " + (result?.let(describe) ?: "FAILED") + ", $ms ms"
+    }
+    timed("Waze live map", { Waze.alerts(51.49, -0.15, 51.53, -0.08) }) { "${it.size} reports" }
+    timed("Speed cameras (OpenStreetMap)", { Overpass.cameras(51.49, -0.15, 51.53, -0.08, speed = true, plate = true) }) { "${it.size} cameras" }
+
+    return withContext(Dispatchers.IO) {
+        val files = listOf("diagnostics.txt" to lines.joinToString("\n").encodeToByteArray()) + listOfNotNull(map?.let { "map.png" to it })
+        val path = cacheDir() + "/shared/RazorNav-diagnostics.zip"
+        path.takeIf { Disk.write(it, DiagnosticZip.archive(files.map { (name, data) -> DiagnosticZip.Entry(name, data) })) }
+    }
+}
